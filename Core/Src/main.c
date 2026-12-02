@@ -25,6 +25,7 @@
 #include "app_monitor.h"
 #include "app_alarm.h"
 #include "app_net.h"
+#include "bsp_debug.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -55,13 +56,17 @@ int main(void)
         Error_Handler();          /* 传感器不在线时先停机，便于发现接线问题 */
     }
 
+    (void)DBG_Init();             /* USART1：CSV 表头，供 PC 端落盘分析 */
+
     if (App_Alarm_Init() != 0) {
         Error_Handler();
     }
     if (App_Monitor_Init() != 0) {
-        Error_Handler();          /* 传感器不在线时先停机，便于发现接线问题 */
+        Error_Handler();
     }
-    (void)App_Net_Init();         /* 网络失败不阻塞本地安防 */
+    if (App_Net_Prepare() != 0) {
+        Error_Handler();          /* 只建发送队列，不联网 */
+    }
 
     if (xTaskCreate(App_Monitor_Task, "monitor", 640, NULL, 3, NULL) != pdPASS) Error_Handler();
     if (xTaskCreate(App_Alarm_Task,   "alarm",   384, NULL, 4, NULL) != pdPASS) Error_Handler();

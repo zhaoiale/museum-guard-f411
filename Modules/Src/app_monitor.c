@@ -12,8 +12,10 @@
 #include "app_config.h"
 #include "app_monitor.h"
 #include "app_alarm.h"
+#include "app_net.h"
 #include "bsp_sensors.h"
 #include "bsp_hmi.h"
+#include "bsp_debug.h"
 #include "app_log.h"
 
 #include "FreeRTOS.h"
@@ -22,13 +24,15 @@
 #include <stdio.h>
 
 #define PEAK_WINDOW_MS      1000u
-#define ENV_DIV             100u       /* 5ms × 100 = 500ms */
+#define ENV_DIV             (ENV_PERIOD_MS / SAMPLE_PERIOD_MS)
 #define ENV_RING_LEN        240u       /* 500ms × 240 = 120s */
 #define ENV_MIN_FIT         30u        /* 至少 15s 数据才拟合 */
 #define EVENT_RING_LEN      32u
 #define ALARM_COOLDOWN_MS   2000u
 #define PIR_COOLDOWN_MS     10000u
+#define PIR_WARMUP_MS       60000u     /* HC-SR501 上电预热期，此间不报警 */
 #define UI_DIV              100u       /* 5ms × 100 = 500ms，避免 I2C 刷屏拖慢采样 */
+#define DBG_DIV             200u       /* 5ms × 200 = 1s，串口 CSV 快照 */
 #define FIFO_MAX_SAMPLES    32u
 
 typedef struct {
@@ -48,8 +52,11 @@ typedef struct {
     uint32_t last_pir_ms;
     uint32_t pir_stable_ms;
     uint32_t reed_stable_ms;
+    uint32_t boot_ms;
     bool pir_prev;
     bool reed_prev;
+    bool pir_armed;      /* PIR 预热结束后才置 1 */
+    bool reed_armed;     /* 见过一次“磁铁靠近（闭合）”后才允许报开柜 */
     bool j1, j2, j3;
     uint8_t events_10s;
     float temp_c, rh;
@@ -64,6 +71,7 @@ static uint32_t              s_env_idx;
 static uint32_t              s_env_cnt;
 static uint32_t              s_env_div;
 static uint32_t              s_ui_div;
+static uint32_t              s_dbg_div;
 
 static float absf(float v)
 {
@@ -95,8 +103,12 @@ int App_Monitor_Init(void)
     s_ctx.ema[1] = s_ctx.base[1];
     s_ctx.ema[2] = s_ctx.base[2];
     s_ctx.peak_ts = HAL_GetTick();
+    s_ctx.boot_ms = HAL_GetTick();
     s_ctx.pir_prev = (HAL_GPIO_ReadPin(PIR_GPIO_Port, PIR_Pin) == GPIO_PIN_SET);
     s_ctx.reed_prev = (HAL_GPIO_ReadPin(REED_GPIO_Port, REED_Pin) == GPIO_PIN_RESET);
+    s_ctx.pir_armed = false;          /* 60s 预热后再允许 PIR 报警 */
+    s_ctx.reed_armed = s_ctx.reed_prev; /* 上电已闭合（磁铁已装）才算武装，否则等第一次闭合 */
+    (void)MPU6050_ResetFifo();        /* 丢掉基线采样期间堆积的陈旧帧 */
     memset(&s_state, 0, sizeof(s_state));
     return 0;
 }
@@ -299,11 +311,16 @@ static void io_poll(uint32_t now)
     bool pir = (HAL_GPIO_ReadPin(PIR_GPIO_Port, PIR_Pin) == GPIO_PIN_SET);
     bool reed_closed = (HAL_GPIO_ReadPin(REED_GPIO_Port, REED_Pin) == GPIO_PIN_RESET);
 
+    /* PIR 预热：HC-SR501 上电 30~60s 内输出不稳，这期间不报警 */
+    if (!s_ctx.pir_armed && (now - s_ctx.boot_ms) >= PIR_WARMUP_MS) {
+        s_ctx.pir_armed = true;
+    }
+
     /* 人体红外：高电平有效，50ms 去抖，10s 冷却 */
     if (pir == s_ctx.pir_prev) {
         if (s_ctx.pir_stable_ms < 50u) s_ctx.pir_stable_ms += 5u;
         if (s_ctx.pir_stable_ms == 50u && pir) {
-            if ((now - s_ctx.last_pir_ms) > PIR_COOLDOWN_MS) {
+            if (s_ctx.pir_armed && (now - s_ctx.last_pir_ms) > PIR_COOLDOWN_MS) {
                 s_ctx.last_pir_ms = now;
                 App_Alarm_Post(EV_PIR, 1.0f, 1u);
                 App_Log_Push(EV_PIR, 1.0f, 1u);
@@ -315,13 +332,20 @@ static void io_poll(uint32_t now)
         s_ctx.pir_stable_ms = 0u;
     }
 
-    /* 干簧管：闭合(低) -> 开柜(高)，100ms 去抖 */
+    /* 干簧管：闭合(低) 为磁铁在位。必须先见过闭合才武装，
+       否则没装磁铁时上电就一直算“开柜”报警 */
+    if (reed_closed) {
+        s_ctx.reed_armed = true;
+    }
+
     if (reed_closed == s_ctx.reed_prev) {
         if (s_ctx.reed_stable_ms < 100u) s_ctx.reed_stable_ms += 5u;
         if (s_ctx.reed_stable_ms == 100u && !reed_closed) {
-            App_Alarm_Post(EV_REED_OPEN, 1.0f, 1u);
-            App_Log_Push(EV_REED_OPEN, 1.0f, 1u);
-            s_ctx.reed_stable_ms = 101u;
+            if (s_ctx.reed_armed) {
+                App_Alarm_Post(EV_REED_OPEN, 1.0f, 1u);
+                App_Log_Push(EV_REED_OPEN, 1.0f, 1u);
+            }
+            s_ctx.reed_stable_ms = 101u;     /* 锁存，回到闭合才复位 */
         }
     } else {
         s_ctx.reed_prev = reed_closed;
@@ -329,28 +353,75 @@ static void io_poll(uint32_t now)
     }
 }
 
-/* ---------- OLED ---------- */
+/* ---------- OLED（全部整数格式化，不依赖 %f） ---------- */
 static void ui_poll(uint32_t now)
 {
-    static uint32_t last_mode_ms = 0;
+    static uint32_t last_slow_ms = 0;
     sys_mode_t mode = App_Mode_Get();
     const char *mode_s = (mode == SYS_MODE_OPEN) ? "OPEN" : "CLOSED";
+    int t10 = (int)(s_ctx.temp_c * 10.0f);
+    int rh10 = (int)(s_ctx.rh * 10.0f);
+    int ax100 = (int)(s_ctx.ax * 100.0f);
+    int pk100 = (int)(s_ctx.peak_g * 100.0f);
+    int sh1000 = (int)(s_ctx.dc_shift_g * 1000.0f);
+    int dt100 = (int)(s_ctx.dtdt * 100.0f);
+    int drh100 = (int)(s_ctx.drhdt * 100.0f);
 
     if (++s_ui_div < UI_DIV) {
         return;
     }
     s_ui_div = 0;
-    if ((now - last_mode_ms) > 1000u) {
-        last_mode_ms = now;
+
+    if ((now - last_slow_ms) > 1000u) {
+        last_slow_ms = now;
         OLED_Printf(0, "MuseumGuard F411");
-        OLED_Printf(1, "MODE:%s%s", mode_s, App_Alarm_IsActive() ? " !ALM" : "");
+        OLED_Printf(1, "MODE:%-6s %s", mode_s,
+                    App_Alarm_IsActive() ? "ALARM" : "OK");
+        OLED_Printf(2, "NET:%s LOG:%lu",
+                    App_Net_IsUp() ? "UP  " : "DOWN", (unsigned long)App_Log_Count());
     }
-    OLED_Printf(3, "T:%.1fC RH:%.0f%%", s_ctx.temp_c, s_ctx.rh);
-    OLED_Printf(4, "dT:%.2f dRH:%.1f", s_ctx.dtdt, s_ctx.drhdt);
-    OLED_Printf(5, "A:%.2f P:%.2f g", s_ctx.ax, s_ctx.peak_g);
+
+    OLED_Printf(3, "T:%s%d.%dC RH:%d.%d%%",
+                (t10 < 0) ? "-" : "", (t10 < 0 ? -t10 : t10) / 10,
+                (t10 < 0 ? -t10 : t10) % 10, rh10 / 10, (rh10 < 0 ? -rh10 : rh10) % 10);
+    OLED_Printf(4, "dT:%s%d.%02d dRH:%s%d.%02d",
+                (dt100 < 0) ? "-" : "", (dt100 < 0 ? -dt100 : dt100) / 100,
+                (dt100 < 0 ? -dt100 : dt100) % 100,
+                (drh100 < 0) ? "-" : "", (drh100 < 0 ? -drh100 : drh100) / 100,
+                (drh100 < 0 ? -drh100 : drh100) % 100);
+    OLED_Printf(5, "A:0.%02d P:0.%02d g",
+                (ax100 < 0 ? -ax100 : ax100), (pk100 < 0 ? -pk100 : pk100));
     OLED_Printf(6, "J1:%d J2:%d J3:%d N:%u",
                 (int)s_ctx.j1, (int)s_ctx.j2, (int)s_ctx.j3, s_ctx.events_10s);
-    OLED_Printf(7, "Shift:%.3f g", s_ctx.dc_shift_g);
+    OLED_Printf(7, "Shift:0.%03d g", sh1000);
+}
+
+/* ---------- 串口 1Hz CSV 快照（PC 端脚本落盘，供后续分析） ---------- */
+static int i1000(float v)
+{
+    return (v >= 0.0f) ? (int)(v * 1000.0f + 0.5f) : (int)(v * 1000.0f - 0.5f);
+}
+
+static int i100(float v)
+{
+    return (v >= 0.0f) ? (int)(v * 100.0f + 0.5f) : (int)(v * 100.0f - 0.5f);
+}
+
+static void dbg_poll(uint32_t now)
+{
+    if (++s_dbg_div < DBG_DIV) {
+        return;
+    }
+    s_dbg_div = 0;
+    DBG_Sample(now,
+               (App_Mode_Get() == SYS_MODE_OPEN) ? 1 : 0,
+               (int)s_ctx.j1, (int)s_ctx.j2, (int)s_ctx.j3,
+               i1000(s_ctx.ax), i1000(s_ctx.ay), i1000(s_ctx.az),
+               i1000(s_ctx.peak_g), i1000(s_ctx.dc_shift_g),
+               i100(s_ctx.temp_c), i100(s_ctx.rh),
+               i100(s_ctx.dtdt), i100(s_ctx.drhdt),
+               (int)s_ctx.events_10s, (int)App_Log_Count(),
+               App_Net_IsUp() ? 1 : 0, App_Alarm_IsActive() ? 1 : 0);
 }
 
 /* ---------- 任务主体 ---------- */
@@ -377,6 +448,7 @@ void App_Monitor_Task(void *argument)
         Key_Poll_LongPress();
         env_poll(now);
         ui_poll(now);
+        dbg_poll(now);
 
         /* 状态快照，供上报/显示读取 */
         if (n > 0) {

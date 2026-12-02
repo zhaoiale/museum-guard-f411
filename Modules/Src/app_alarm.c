@@ -11,6 +11,7 @@
 #include "app_net.h"
 #include "app_log.h"
 #include "bsp_hmi.h"
+#include "bsp_debug.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -76,6 +77,7 @@ static void raise_alarm(const app_event_t *ev)
     Alarm_Set(true);
     Led_Set(2, true);
     App_Net_PublishAlarm(ev);
+    DBG_Event(ev->ts_ms, (int)ev->id, (int)(ev->value * 1000.0f), (int)ev->level);
 }
 
 static void clear_alarm(void)
@@ -89,6 +91,7 @@ static void clear_alarm(void)
 static void log_only(const app_event_t *ev)
 {
     App_Net_PublishAlarm(ev);
+    DBG_Event(ev->ts_ms, (int)ev->id, (int)(ev->value * 1000.0f), 0);
 }
 
 void App_Alarm_Task(void *argument)
@@ -102,6 +105,11 @@ void App_Alarm_Task(void *argument)
                 enter_mode((s_mode == SYS_MODE_CLOSED) ? SYS_MODE_OPEN : SYS_MODE_CLOSED);
                 clear_alarm();
                 App_Net_PublishMode(s_mode);
+            } else if (ev.id == EV_CMD) {
+                /* 云端 mute（value=4）：就地解除声光，不再走报警流程 */
+                if (ev.value >= 3.5f) {
+                    clear_alarm();
+                }
             } else if (ev.id == EV_REED_OPEN || ev.id == EV_PIR) {
                 /* 开门/人体：闭馆态升级为二级，开馆态仅记录 */
                 if (s_mode == SYS_MODE_CLOSED) {

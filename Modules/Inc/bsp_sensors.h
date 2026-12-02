@@ -30,6 +30,8 @@ int  MPU6050_SetSampleRate(uint16_t hz);
 int  MPU6050_ReadAccel(mpu_sample_t *out);
 /* FIFO 批量读取，返回样本数；0 表示暂无数据，<0 表示错误 */
 int  MPU6050_ReadFIFO(mpu_sample_t *buf, uint16_t max_len);
+/* 清空 FIFO 并重新使能（上电基线采样后调用，丢掉启动期的陈旧帧） */
+int  MPU6050_ResetFifo(void);
 
 int  SHT30_Init(void);
 int  SHT30_Read(env_sample_t *out);

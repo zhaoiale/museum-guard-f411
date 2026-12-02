@@ -129,6 +129,14 @@ int MPU6050_ReadFIFO(mpu_sample_t *buf, uint16_t max_len)
     return (int)samples;
 }
 
+int MPU6050_ResetFifo(void)
+{
+    /* USER_CTRL: FIFO_EN | FIFO_RESET，复位后要重新置 FIFO_EN */
+    if (mpu_write(MPU_REG_USER_CTRL, (uint8_t)(MPU_USERCTRL_FIFO_EN | 0x04u)) != 0) return -1;
+    HAL_Delay(1);
+    return mpu_write(MPU_REG_USER_CTRL, MPU_USERCTRL_FIFO_EN);
+}
+
 /* ---------- SHT30 ---------- */
 int SHT30_Init(void)
 {
@@ -141,24 +149,49 @@ int SHT30_Init(void)
     return 0;
 }
 
+static uint8_t sht_crc8(const uint8_t *data, uint16_t len)
+{
+    uint8_t crc = 0xFFu;
+    uint16_t i;
+    uint8_t b;
+
+    for (i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8u; b++) {
+            crc = (crc & 0x80u) ? (uint8_t)((crc << 1) ^ 0x31u) : (uint8_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
 int SHT30_Read(env_sample_t *out)
 {
     uint8_t cmd[2] = {0x2C, 0x06};   /* 高重复性、非时钟拉伸 */
     uint8_t raw[6];
     uint16_t t_raw, rh_raw;
+    uint8_t retry;
 
     if (out == NULL) return -1;
-    if (HAL_I2C_Master_Transmit(&hi2c1, SHT30_ADDR << 1, cmd, 2, 100) != HAL_OK) {
-        return -1;
-    }
-    HAL_Delay(15);
-    if (HAL_I2C_Master_Receive(&hi2c1, SHT30_ADDR << 1, raw, 6, 100) != HAL_OK) {
-        return -1;
-    }
-    t_raw  = (uint16_t)(((uint16_t)raw[0] << 8) | raw[1]);
-    rh_raw = (uint16_t)(((uint16_t)raw[3] << 8) | raw[4]);
 
-    out->temp_c = -45.0f + 175.0f * ((float)t_raw / 65535.0f);
-    out->rh     = 100.0f * ((float)rh_raw / 65535.0f);
-    return 0;
+    for (retry = 0; retry < 2u; retry++) {
+        if (HAL_I2C_Master_Transmit(&hi2c1, SHT30_ADDR << 1, cmd, 2, 100) != HAL_OK) {
+            continue;
+        }
+        HAL_Delay(15);
+        if (HAL_I2C_Master_Receive(&hi2c1, SHT30_ADDR << 1, raw, 6, 100) != HAL_OK) {
+            continue;
+        }
+        /* 温度/湿度各带 1 字节 CRC，两段都必须校验通过 */
+        if (sht_crc8(&raw[0], 2u) != raw[2] || sht_crc8(&raw[3], 2u) != raw[5]) {
+            continue;
+        }
+        t_raw  = (uint16_t)(((uint16_t)raw[0] << 8) | raw[1]);
+        rh_raw = (uint16_t)(((uint16_t)raw[3] << 8) | raw[4]);
+        out->temp_c = -45.0f + 175.0f * ((float)t_raw / 65535.0f);
+        out->rh     = 100.0f * ((float)rh_raw / 65535.0f);
+        if (out->rh > 100.0f) out->rh = 100.0f;
+        if (out->rh < 0.0f) out->rh = 0.0f;
+        return 0;
+    }
+    return -1;
 }

@@ -4,7 +4,9 @@
 
 主控 STM32F411CEU6 @ 96MHz，FreeRTOS 双模式（开馆 / 闭馆）安防监测：
 MPU6050 200Hz 微动三级判据 + SHT30 微环境变化率 + HC-SR501 人体红外 + 干簧管开柜检测，
-本地声光报警，ESP-01S（AT 固件）经 MQTT 上报遥测与报警。
+本地声光报警，ESP-01S（AT 固件）经 MQTT 上报遥测与报警，USART1 同步输出调试试数据。
+
+**工程位置：`D:\Projects\MuseumGuard-F411`**（2026-12-02 从 C 盘搬到 D 盘，C 盘副本已清理）
 
 ---
 
@@ -36,11 +38,13 @@ Core/
   Src/  main.c  stm32f4xx_it.c  stm32f4xx_hal_msp.c  system_stm32f4xx.c
 Modules/
   Inc/  app_config.h  board.h
-        bsp_sensors.h  bsp_hmi.h  bsp_net.h
+        bsp_sensors.h  bsp_hmi.h  bsp_net.h  bsp_debug.h
         app_monitor.h  app_alarm.h  app_net.h  app_log.h
-  Src/  bsp_sensors.c  bsp_hmi.c  bsp_net.c
+  Src/  bsp_sensors.c  bsp_hmi.c  bsp_net.c  bsp_debug.c
         app_monitor.c  app_alarm.c  app_net.c  app_log.c
-docs/   接线与联调.md
+docs/   接线与联调.md  测试数据记录规范.md
+data/   sessions/（实测日志）  exports/（解析结果）
+tools/  record_serial.ps1（串口记录）  parse_telemetry.py（数据解析）
 Core/Inc/ font6x8.h（tools/gen_font.ps1 生成）
 Drivers/   STM32F4xx_HAL_Driver / CMSIS（随 CubeF4 1.28.3）
 Middlewares/Third_Party/FreeRTOS（原生 API + GCC Cortex-M4F 端口 + heap_4）
@@ -48,12 +52,14 @@ MDK-ARM/   MuseumGuard.uvprojx  startup_stm32f411xe.s
 ```
 
 - **时基**：SysTick 归 FreeRTOS；HAL 时基用 **TIM10 1kHz**（F411 无 TIM6/TIM7）。
-- **任务**：`monitor`（200Hz 采样判据 + FIFO 批量读取 + OLED 刷新，prio 3）/ `alarm`（事件队列与状态机，prio 4）/ `net`（MQTT 上报与指令解析，prio 2）。
+- **任务**：`monitor`（200Hz 采样判据 + FIFO 批量读取 + OLED/串口快照，prio 3）/ `alarm`（事件队列与状态机，prio 4）/ `net`（MQTT 上报与指令解析，prio 2）。报警/模式/遥测全部走发送队列，按键与报警不会被网络阻塞。
 - **判据（初值，需上柜标定）**：J1 峰值 > 0.08g 且累计 > 800ms；J2 姿态偏移 > 0.05g；J3 10s 内 ≥5 次短事件；开馆态阈值统一乘 `OPEN_THRESHOLD_K`（2.0）。
 - **双模式**：INIT / OPEN / CLOSED，转换互锁 500ms，掉电默认 CLOSED（故障安全）；当前模式存 **RTC BKP0R**，复位/掉电后沿用。
-- **微环境**：SHT30 2Hz 采样，2min 滑窗最小二乘拟合 `dT/dt`、`dRH/dt`，超 2℃/min 或 8%/min 报警。
+- **微环境**：SHT30 2Hz 采样（带 CRC 校验），2min 滑窗最小二乘拟合 `dT/dt`、`dRH/dt`，超 2℃/min 或 8%/min 报警。
+- **防误报**：PIR 上电预热 60s 内不报警；干簧管必须先检测到闭合（磁铁在位）才武装，没装磁铁不会误报。
 - **通信**：MQTT 3.1.1，`museum001/telem`（30s）、`/alarm`、`/cmd`、`/status`（遗嘱 offline）；QoS1 带 PUBACK 等待与 3s 重发，`+IPD` 指令支持 `open` / `closed` / `toggle` / `mute`。
 - **掉电日志**：Flash 扇区 3（0x0800C000）环形记录 ≥128 条报警（24B/条，写满擦除重来）。
+- **调试数据**：USART1 每秒输出一行 CSV 快照、每次报警输出一行事件，PC 端脚本自动落盘（详见 `data/README.md`）。
 
 > 详细接线表、上电自检与逐项验证步骤见 [`docs/接线与联调.md`](docs/接线与联调.md)。
 
@@ -71,7 +77,27 @@ MDK-ARM/   MuseumGuard.uvprojx  startup_stm32f411xe.s
 | 显示 | SSD1306 帧缓冲 + 6x8 字库，状态页实时刷新 | ✅ |
 | 网络 | AT 联网 + MQTT CONNECT/SUBSCRIBE/PUBLISH(QoS1 重发) + `+IPD` 指令 | ✅ |
 | 存储 | Flash 报警环形日志、RTC BKP 模式保存 | ✅ |
+| 调试 | USART1 1Hz CSV 快照 + 报警事件行，整数缩放避开浮点打印 | ✅ |
 | 待做 | 上柜阈值标定、干簧管/磁铁机械安装、云端页面 | ⏳ |
+
+---
+
+## 2.2 调试数据留档（论文用）
+
+所有实测数据统一落盘，方便后面做阈值标定与效果分析。
+
+```powershell
+# 1) 插上 USB-TTL 到 PA9/PA10，先开记录再上电
+powershell -ExecutionPolicy Bypass -File tools\record_serial.ps1 -Port COM5 -Note "T2_敲击标定"
+
+# 2) 停止后解析成 CSV + 摘要
+python tools\parse_telemetry.py
+```
+
+- 原始日志：`data\sessions\<时间戳>_<备注>.log`（每行带 PC 时间戳，便于算响应时延）
+- 解析结果：`data\exports\*_snapshot.csv`、`*_events.csv`、`*_摘要.md`
+- 测试矩阵与论文指标口径：`docs\测试数据记录规范.md`
+- 串口 CSV 列定义：`data\README.md`
 
 
 ---
@@ -97,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File tools\setup_drivers.ps1
 & 'D:\Keil_v5\CORE\UV4\UV4.exe' -b MDK-ARM\MuseumGuard.uvprojx -j0 -o build.log
 ```
 
-当前状态：编译 **0 Error / 0 Warning**，Code ≈ 25.7KB，ZI ≈ 30.6KB（含 24KB FreeRTOS 堆）。
+当前状态：编译 **0 Error / 0 Warning**，Code 27024B / RO 1432B / RW 52B / ZI 30724B（含 24KB FreeRTOS 堆）。
 
 ---
 
@@ -125,3 +151,7 @@ git push
 ```
 
 远端：`https://github.com/zhaoiale/museum-guard-f411.git`
+
+> 实测数据也要提交：`git add data/sessions/xxx.log` 单独一次 commit，
+> 提交信息写清测试项（如 `data: T2 敲击标定原始日志`）。
+> 第三方库（Drivers/、Middlewares/）已在 `.gitignore` 中，靠 `tools/setup_drivers.ps1` 还原。
