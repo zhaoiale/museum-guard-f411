@@ -63,7 +63,7 @@ int main(void)
     }
     (void)App_Net_Init();         /* 网络失败不阻塞本地安防 */
 
-    if (xTaskCreate(App_Monitor_Task, "monitor", 512, NULL, 3, NULL) != pdPASS) Error_Handler();
+    if (xTaskCreate(App_Monitor_Task, "monitor", 640, NULL, 3, NULL) != pdPASS) Error_Handler();
     if (xTaskCreate(App_Alarm_Task,   "alarm",   384, NULL, 4, NULL) != pdPASS) Error_Handler();
     if (xTaskCreate(App_Net_Task,     "net",     768, NULL, 2, NULL) != pdPASS) Error_Handler();
 

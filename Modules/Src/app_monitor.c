@@ -230,11 +230,9 @@ static void process_sample(const mpu_sample_t *s, uint32_t now)
 static void env_fit(float *dtdt_per_min, float *drhdt_per_min)
 {
     uint32_t i, n = s_env_cnt;
-    uint32_t start;
-    double sx = 0, sy = 0, sxx = 0, sxy = 0, srh = 0, srhx = 0;
-    double kt, krh;
-    uint32_t t0;
-    float dt_min;
+    uint32_t start, t0;
+    float sx = 0.0f, sy = 0.0f, sxx = 0.0f, sxy = 0.0f, srh = 0.0f, srhx = 0.0f;
+    float den;
 
     *dtdt_per_min = 0.0f;
     *drhdt_per_min = 0.0f;
@@ -248,25 +246,23 @@ static void env_fit(float *dtdt_per_min, float *drhdt_per_min)
 
     for (i = 0; i < n; i++) {
         uint32_t k = (start + i) % ENV_RING_LEN;
-        double x = (double)(s_env_ts[k] - t0) / 60000.0;  /* 分钟 */
-        sy += s_env_hist[k].temp_c;
-        srh += s_env_hist[k].rh;
+        float x = (float)(s_env_ts[k] - t0) / 60000.0f;   /* 分钟 */
+        float t = s_env_hist[k].temp_c;
+        float h = s_env_hist[k].rh;
+
         sx += x;
         sxx += x * x;
-        sxy += x * s_env_hist[k].temp_c;
-        srhx += x * s_env_hist[k].rh;
+        sy += t;
+        sxy += x * t;
+        srh += h;
+        srhx += x * h;
     }
-    dt_min = 1.0f;
-    {
-        double den = (double)n * sxx - sx * sx;
-        if (den > 1e-9) {
-            kt = ((double)n * sxy - sx * sy) / den;
-            krh = ((double)n * srhx - sx * srh) / den;
-            *dtdt_per_min = (float)kt;
-            *drhdt_per_min = (float)krh;
-        }
+
+    den = (float)n * sxx - sx * sx;
+    if (den > 1e-6f) {
+        *dtdt_per_min = ((float)n * sxy - sx * sy) / den;
+        *drhdt_per_min = ((float)n * srhx - sx * srh) / den;
     }
-    (void)dt_min;
 }
 
 static void env_poll(uint32_t now)
