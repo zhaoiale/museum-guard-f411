@@ -23,14 +23,14 @@ data/
 固件 CSV 表头（上电时自动打印，粘进日志即可）：
 
 ```
-# D: ts_ms,mode(0=closed,1=open),j1,j2,j3,ax,ay,az,peak,shift,t100,rh100,dtdt100,drhdt100,n10,log,net,alarm
+# D: ts_ms,mode(0=closed,1=open),j1,j2,j3,ax,ay,az,peak,shift,t100,rh100,dtdt100,drhdt100,n10,log_cnt,net_up,alarm
 # E: ts_ms,ev,value_milli,level
 ```
 
 - `ax/ay/az/peak/shift` 单位 **0.001g**（例：`120` = 0.120g）
 - `t100` 单位 **0.01℃**（`2410` = 24.10℃），`rh100` 单位 **0.01%RH**
 - `dtdt100` 单位 **0.01℃/min**，`drhdt100` 单位 **0.01%RH/min**
-- `n10` = 10s 滑窗短事件数，`log` = Flash 日志条数，`net` = MQTT 在线，`alarm` = 声光报警中
+- `n10` = 10s 滑窗短事件数，`log_cnt` = Flash 日志条数，`net_up` = MQTT 在线，`alarm` = 声光报警中
 
 ## 命名规范
 

@@ -9,6 +9,10 @@
 #include "bsp_debug.h"
 #include "app_config.h"
 
+#include "FreeRTOS.h"
+#include "task.h"
+#include "semphr.h"
+
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -16,12 +20,17 @@
 #define DBG_UART   (&huart1)
 #define DBG_LINE   160u
 
+static SemaphoreHandle_t s_mtx;
+
 int DBG_Init(void)
 {
+    if (s_mtx == NULL) {
+        s_mtx = xSemaphoreCreateMutex();   /* monitor/alarm 两个任务都会打印，防止行交错 */
+    }
     /* USART1 已在 main 初始化，这里只打表头 */
     DBG_Printf("# MuseumGuard CSV v1\r\n");
     DBG_Printf("# D: ts_ms,mode(0=closed,1=open),j1,j2,j3,ax,ay,az,peak,shift,"
-               "t100,rh100,dtdt100,drhdt100,n10,log,net,alarm\r\n");
+               "t100,rh100,dtdt100,drhdt100,n10,log_cnt,net_up,alarm\r\n");
     DBG_Printf("# E: ts_ms,ev,value_milli,level\r\n");
     DBG_Printf("# ax/ay/az/peak/shift 单位 0.001g；t100 单位 0.01C；"
                "rh100 单位 0.01%%；dtdt100 单位 0.01C/min\r\n");
@@ -33,6 +42,7 @@ void DBG_Printf(const char *fmt, ...)
     char buf[DBG_LINE];
     va_list ap;
     size_t len;
+    bool locked = false;
 
     if (fmt == NULL) return;
     va_start(ap, fmt);
@@ -40,8 +50,17 @@ void DBG_Printf(const char *fmt, ...)
     va_end(ap);
 
     len = strlen(buf);
-    if (len > 0u) {
-        (void)HAL_UART_Transmit(DBG_UART, (uint8_t *)buf, (uint16_t)len, 200);
+    if (len == 0u) return;
+
+    /* 调度器未启动（main 初始化阶段）不能取信号量 */
+    if (s_mtx != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            locked = true;
+        }
+    }
+    (void)HAL_UART_Transmit(DBG_UART, (uint8_t *)buf, (uint16_t)len, 200);
+    if (locked) {
+        xSemaphoreGive(s_mtx);
     }
 }
 

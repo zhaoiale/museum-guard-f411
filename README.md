@@ -57,7 +57,7 @@ MDK-ARM/   MuseumGuard.uvprojx  startup_stm32f411xe.s
 - **双模式**：INIT / OPEN / CLOSED，转换互锁 500ms，掉电默认 CLOSED（故障安全）；当前模式存 **RTC BKP0R**，复位/掉电后沿用。
 - **微环境**：SHT30 2Hz 采样（带 CRC 校验），2min 滑窗最小二乘拟合 `dT/dt`、`dRH/dt`，超 2℃/min 或 8%/min 报警。
 - **防误报**：PIR 上电预热 60s 内不报警；干簧管必须先检测到闭合（磁铁在位）才武装，没装磁铁不会误报。
-- **通信**：MQTT 3.1.1，`museum001/telem`（30s）、`/alarm`、`/cmd`、`/status`（遗嘱 offline）；QoS1 带 PUBACK 等待与 3s 重发，`+IPD` 指令支持 `open` / `closed` / `toggle` / `mute`。
+- **通信**：MQTT 3.1.1，CONNECT 带 CONNACK 校验；遗嘱 `museum001/status` = `offline`（异常掉线时由 broker 代发）；遥测 `museum001/telem`（30s，QoS0）、报警 `museum001/alarm`（QoS1）、指令订阅 `museum001/cmd`、状态 `museum001/status`（QoS1 + retain）；QoS1 带 PUBACK 等待与 3s 重发（重发置 DUP），`+IPD` 流式解析支持跨包/粘包，指令 `open` / `closed` / `toggle` / `mute`。
 - **掉电日志**：Flash 扇区 3（0x0800C000）环形记录 ≥128 条报警（24B/条，写满擦除重来）。
 - **调试数据**：USART1 每秒输出一行 CSV 快照、每次报警输出一行事件，PC 端脚本自动落盘（详见 `data/README.md`）。
 
@@ -123,7 +123,13 @@ powershell -ExecutionPolicy Bypass -File tools\setup_drivers.ps1
 & 'D:\Keil_v5\CORE\UV4\UV4.exe' -b MDK-ARM\MuseumGuard.uvprojx -j0 -o build.log
 ```
 
-当前状态：编译 **0 Error / 0 Warning**，Code 27024B / RO 1432B / RW 52B / ZI 30724B（含 24KB FreeRTOS 堆）。
+当前状态：编译 **0 Error / 0 Warning**，Code 28456B / RO 1444B / RW 52B / ZI 30892B（含 24KB 堆）。
+
+改完代码顺手跑一遍静态一致性检查（固件 CSV 列、事件枚举、MQTT 标志位、Flash 扇区等是否与文档/解析脚本同步）：
+
+```powershell
+python tools\check_consistency.py     # 22 项，全 PASS 再提交
+```
 
 ---
 

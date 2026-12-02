@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    app_log.c
   * @brief   报警 Flash 环形日志 + 模式掉电保持
-  * @note    使用 Flash 扇区 1（0x08004000，16KB），128 条 × 24B，写满整扇区擦除后重来
+  * @note    使用 Flash 扇区 3（0x0800C000，16KB），128 条 × 24B，写满整扇区擦除后重来
   ******************************************************************************
   */
 #include "board.h"
@@ -162,6 +162,7 @@ static void bkp_prepare(void)
 {
     __HAL_RCC_PWR_CLK_ENABLE();
     HAL_PWR_EnableBkUpAccess();
+    __HAL_RCC_RTC_ENABLE();   /* 保证 APB 侧能稳定读写 RTC 备份寄存器 */
 }
 
 int App_Mode_Save(sys_mode_t mode)

@@ -110,6 +110,9 @@ int BSP_Net_Init(void)
 
     if (BSP_Net_AT("AT+CIPMUX=0", "OK", 800) != 0) return -1;
 
+    /* 重连前先关旧 socket：否则 ESP 回 "ALREADY CONNECTED"/ERROR，重连永远失败 */
+    (void)BSP_Net_AT("AT+CIPCLOSE", NULL, 500);
+
     (void)snprintf(cmd, sizeof(cmd), "AT+CIPSTART=\"TCP\",\"%s\",%d", MQTT_HOST, MQTT_PORT);
     if (BSP_Net_AT(cmd, "OK", 10000) != 0) return -1;
 

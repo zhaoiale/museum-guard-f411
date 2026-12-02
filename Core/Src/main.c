@@ -42,6 +42,19 @@ static void MX_I2C1_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_USART2_UART_Init(void);
 
+/* 启动失败定位：在停机前把失败点从调试串口打出来，便于现场排查 */
+static void fatal(const char *tag)
+{
+    const char *p = tag;
+    (void)HAL_UART_Transmit(&huart1, (uint8_t *)"# FATAL:", 8u, 100);
+    while (*p != '\0') {
+        (void)HAL_UART_Transmit(&huart1, (uint8_t *)p, 1u, 20);
+        p++;
+    }
+    (void)HAL_UART_Transmit(&huart1, (uint8_t *)"\r\n", 2u, 20);
+    Error_Handler();
+}
+
 int main(void)
 {
     HAL_Init();
@@ -53,24 +66,24 @@ int main(void)
     MX_USART2_UART_Init();
 
     if (BSP_InitAll() != 0) {
-        Error_Handler();          /* 传感器不在线时先停机，便于发现接线问题 */
+        fatal("sensors");         /* MPU6050/SHT30 不在线：查 I2C 接线与上拉 */
     }
 
     (void)DBG_Init();             /* USART1：CSV 表头，供 PC 端落盘分析 */
 
     if (App_Alarm_Init() != 0) {
-        Error_Handler();
+        fatal("alarm-init");
     }
     if (App_Monitor_Init() != 0) {
-        Error_Handler();
+        fatal("monitor-init");
     }
     if (App_Net_Prepare() != 0) {
-        Error_Handler();          /* 只建发送队列，不联网 */
+        fatal("net-queue");       /* 只建发送队列，不联网 */
     }
 
-    if (xTaskCreate(App_Monitor_Task, "monitor", 640, NULL, 3, NULL) != pdPASS) Error_Handler();
-    if (xTaskCreate(App_Alarm_Task,   "alarm",   384, NULL, 4, NULL) != pdPASS) Error_Handler();
-    if (xTaskCreate(App_Net_Task,     "net",     768, NULL, 2, NULL) != pdPASS) Error_Handler();
+    if (xTaskCreate(App_Monitor_Task, "monitor", 640, NULL, 3, NULL) != pdPASS) fatal("task-monitor");
+    if (xTaskCreate(App_Alarm_Task,   "alarm",   384, NULL, 4, NULL) != pdPASS) fatal("task-alarm");
+    if (xTaskCreate(App_Net_Task,     "net",     768, NULL, 2, NULL) != pdPASS) fatal("task-net");
 
     vTaskStartScheduler();
 

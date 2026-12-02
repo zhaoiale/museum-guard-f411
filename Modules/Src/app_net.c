@@ -45,6 +45,8 @@ static bool     s_mqtt_up;
 static uint16_t s_packet_id = 1;
 static uint32_t s_drop_cnt;
 
+static void ipd_feed(const char *data, uint16_t len);   /* 前置：PUBACK 等待时也要收指令 */
+
 /* ---------- 报文拼装 ---------- */
 static uint16_t rem_len_encode(uint8_t *buf, uint32_t len)
 {
@@ -78,7 +80,7 @@ static uint16_t build_connect(uint8_t *buf, uint16_t buf_len)
     buf[pos++] = 0x00; buf[pos++] = 0x04;
     buf[pos++] = 'M'; buf[pos++] = 'Q'; buf[pos++] = 'T'; buf[pos++] = 'T';
     buf[pos++] = 0x04;
-    buf[pos++] = 0x02;
+    buf[pos++] = 0x06;      /* bit2 Will Flag + bit1 Clean Session；遗嘱 QoS0 不保留 */
     buf[pos++] = 0x00; buf[pos++] = 60u;
 
     idlen = (uint8_t)strlen(MQTT_CLIENT_ID);
@@ -119,7 +121,7 @@ static uint16_t build_subscribe(uint8_t *buf, uint16_t buf_len,
 
 static uint16_t build_publish(uint8_t *buf, uint16_t buf_len,
                               const char *topic, const char *payload,
-                              uint8_t qos, uint16_t pid)
+                              uint8_t qos, uint16_t pid, uint8_t retain)
 {
     uint16_t pos = 0, rl_pos, tlen, plen;
     uint8_t rlen;
@@ -129,7 +131,7 @@ static uint16_t build_publish(uint8_t *buf, uint16_t buf_len,
     plen = (uint16_t)strlen(payload);
     if ((uint32_t)plen + (uint32_t)tlen + 8u > (uint32_t)buf_len) return 0;
 
-    buf[pos++] = (uint8_t)(0x30u | (uint8_t)(qos << 1));
+    buf[pos++] = (uint8_t)(0x30u | (uint8_t)(qos << 1) | (retain ? 0x01u : 0x00u));
     rl_pos = pos++;
     buf[pos++] = 0x00; buf[pos++] = (uint8_t)tlen;
     memcpy(&buf[pos], topic, tlen);
@@ -152,8 +154,12 @@ static bool wait_puback(uint16_t pid, uint32_t timeout_ms)
     int n, i;
 
     n = BSP_Net_Read(rx, (uint16_t)sizeof(rx), timeout_ms);
+    if (n > 0) {
+        ipd_feed(rx, (uint16_t)n);     /* 等 ACK 期间收到的 +IPD 指令不能丢 */
+    }
     for (i = 0; i + 3 < n; i++) {
-        if ((uint8_t)rx[i] == 0x40u &&
+        /* PUBACK：0x40，Remaining Length 必须为 2，随后是 packet id */
+        if ((uint8_t)rx[i] == 0x40u && (uint8_t)rx[i + 1] == 0x02u &&
             (uint8_t)rx[i + 2] == (uint8_t)(pid >> 8) &&
             (uint8_t)rx[i + 3] == (uint8_t)(pid & 0xFFu)) {
             return true;
@@ -162,7 +168,7 @@ static bool wait_puback(uint16_t pid, uint32_t timeout_ms)
     return false;
 }
 
-static int publish(const char *topic, const char *payload, uint8_t qos)
+static int publish(const char *topic, const char *payload, uint8_t qos, uint8_t retain)
 {
     uint8_t  pkt[AT_MAX_PAYLOAD];
     uint16_t n, pid = 0;
@@ -171,10 +177,13 @@ static int publish(const char *topic, const char *payload, uint8_t qos)
     if (!s_mqtt_up) return -1;
 
     if (qos > 0u) pid = next_pid();
-    n = build_publish(pkt, (uint16_t)sizeof(pkt), topic, payload, qos, pid);
+    n = build_publish(pkt, (uint16_t)sizeof(pkt), topic, payload, qos, pid, retain);
     if (n == 0u) return -1;
 
     do {
+        if (retry > 0u) {
+            pkt[0] |= 0x08u;            /* 重发按协议置 DUP，broker 可识别重复报文 */
+        }
         if (BSP_Net_SendData((const char *)pkt, n) != 0) {
             if (App_Net_Init() != 0) {
                 s_mqtt_up = false;
@@ -203,7 +212,9 @@ int App_Net_Prepare(void)
 int App_Net_Init(void)
 {
     uint8_t  pkt[128];
+    char     ack[8];
     uint16_t n, pid;
+    int      got;
 
     if (App_Net_Prepare() != 0) {
         return -1;
@@ -216,6 +227,12 @@ int App_Net_Init(void)
     n = build_connect(pkt, (uint16_t)sizeof(pkt));
     if (n == 0u) return -1;
     if (BSP_Net_SendData((const char *)pkt, n) != 0) return -1;
+
+    /* 必须等到 CONNACK(0x20 0x02 0x00 0x00)，否则不算上线 */
+    got = BSP_Net_Read(ack, 4u, 2000u);
+    if (got < 4 || (uint8_t)ack[0] != 0x20u || (uint8_t)ack[3] != 0x00u) {
+        return -1;
+    }
     s_mqtt_up = true;
 
     pid = next_pid();
@@ -285,14 +302,24 @@ void App_Net_PublishTelem(float temp_c, float rh, float peak_g,
 {
     char json[160];
     const char *name = (mode == SYS_MODE_OPEN) ? "OPEN" : "CLOSED";
+    /* 先整体缩放到整数再拆整数/小数位：
+       避免 48.96 被拼成 48.10（非法 JSON）、负温度被拼成 -5.-2 */
+    int t10  = (int)(temp_c  * 10.0f   + ((temp_c  >= 0.0f) ? 0.5f : -0.5f));
+    int rh10 = (int)(rh      * 10.0f   + ((rh      >= 0.0f) ? 0.5f : -0.5f));
+    int pk   = (int)(peak_g  * 1000.0f + ((peak_g  >= 0.0f) ? 0.5f : -0.5f));
+    int dc   = (int)(daxis_g * 1000.0f + ((daxis_g >= 0.0f) ? 0.5f : -0.5f));
+    int t10a  = (t10  < 0) ? -t10  : t10;
+    int rh10a = (rh10 < 0) ? -rh10 : rh10;
+    int pka   = (pk   < 0) ? -pk   : pk;
+    int dca   = (dc   < 0) ? -dc   : dc;
 
     (void)snprintf(json, sizeof(json),
-                   "{\"t\":%d.%d,\"rh\":%d.%d,\"pk\":%d.%03d,\"dc\":%d.%03d,"
+                   "{\"t\":%s%d.%d,\"rh\":%s%d.%d,\"pk\":%s%d.%03d,\"dc\":%s%d.%03d,"
                    "\"n\":%u,\"mode\":\"%s\",\"alarm\":%u,\"log\":%lu}",
-                   (int)temp_c, (int)((temp_c - (int)temp_c) * 10.0f + 0.5f),
-                   (int)rh, (int)((rh - (int)rh) * 10.0f + 0.5f),
-                   (int)peak_g, (int)((peak_g - (int)peak_g) * 1000.0f + 0.5f),
-                   (int)daxis_g, (int)((daxis_g - (int)daxis_g) * 1000.0f + 0.5f),
+                   (t10 < 0) ? "-" : "", t10a / 10, t10a % 10,
+                   (rh10 < 0) ? "-" : "", rh10a / 10, rh10a % 10,
+                   (pk < 0) ? "-" : "", pka / 1000, pka % 1000,
+                   (dc < 0) ? "-" : "", dca / 1000, dca % 1000,
                    (unsigned)events, name, alarm ? 1u : 0u,
                    (unsigned long)App_Log_Count());
     enqueue(MSG_TELEM, json);
@@ -324,68 +351,95 @@ static void handle_ipd(const char *body, uint16_t len)
     }
 }
 
-static void sniff_incoming(void)
+/* ---------- +IPD 流式解析：累积缓冲，跨包/粘包/多条指令都能处理 ---------- */
+#define IPD_BUF_LEN   256u
+
+static char     s_ipd[IPD_BUF_LEN];
+static uint16_t s_ipd_len;
+
+static void ipd_feed(const char *data, uint16_t len)
 {
-    char rx[192];
-    int  n, i;
-    static char carry[96];
-    static uint16_t carry_len;
+    uint16_t room = (uint16_t)(IPD_BUF_LEN - s_ipd_len);
+    uint16_t cp = (len < room) ? len : room;
 
-    n = BSP_Net_Read(rx, (uint16_t)sizeof(rx), IPD_SNIFF_MS);
-    if (n <= 0) return;
-
-    /* 拼接上次未处理完的尾巴，避免 +IPD 头被拆包丢掉 */
-    if (carry_len > 0u) {
-        uint16_t room = (uint16_t)(sizeof(carry) - carry_len);
-        uint16_t cp = (n < (int)room) ? (uint16_t)n : room;
-        memcpy(&carry[carry_len], rx, cp);
-        carry_len = (uint16_t)(carry_len + cp);
-        if (carry_len < 5u) return;
-        rx[0] = '\0';
-        n = 0;
-        for (i = 0; i + 6 < (int)carry_len; i++) {
-            if (memcmp(&carry[i], "+IPD,", 5) == 0) {
-                uint16_t len = 0;
-                int j = i + 5;
-                while (j < (int)carry_len && carry[j] >= '0' && carry[j] <= '9') {
-                    len = (uint16_t)(len * 10u + (uint16_t)(carry[j] - '0'));
-                    j++;
-                }
-                if (j < (int)carry_len && carry[j] == ':' && len > 0u &&
-                    (j + 1 + (int)len) <= (int)carry_len) {
-                    handle_ipd(&carry[j + 1], len);
-                    carry_len = 0;
-                    return;
-                }
-            }
-        }
-        carry_len = 0;
-        return;
+    if (cp > 0u) {
+        memcpy(&s_ipd[s_ipd_len], data, cp);
+        s_ipd_len = (uint16_t)(s_ipd_len + cp);
     }
 
-    for (i = 0; i + 6 < n; i++) {
-        if (memcmp(&rx[i], "+IPD,", 5) == 0) {
-            uint16_t len = 0;
-            int j = i + 5;
-            while (j < n && rx[j] >= '0' && rx[j] <= '9') {
-                len = (uint16_t)(len * 10u + (uint16_t)(rx[j] - '0'));
-                j++;
+    for (;;) {
+        int i, j = -1, found = -1;
+        uint16_t plen = 0;
+        uint16_t used;
+
+        /* 找帧头 */
+        for (i = 0; (i + 5) <= (int)s_ipd_len; i++) {
+            if (memcmp(&s_ipd[i], "+IPD,", 5) == 0) {
+                found = i;
+                break;
             }
-            if (j < n && rx[j] == ':') {
-                j++;
-                if (j < n && len > 0u) {
-                    if ((j + (int)len) <= n) {
-                        handle_ipd(&rx[j], len);
-                    } else {
-                        uint16_t rem = (uint16_t)(n - j);
-                        memcpy(carry, &rx[j], rem);
-                        carry_len = rem;
-                    }
-                }
+        }
+        if (found < 0) {
+            /* 只留末尾 4 字节，防止 "+IPD" 被拆到两包之间 */
+            if (s_ipd_len > 4u) {
+                memmove(s_ipd, &s_ipd[s_ipd_len - 4u], 4u);
+                s_ipd_len = 4u;
             }
             return;
         }
+        if (found > 0) {
+            memmove(s_ipd, &s_ipd[found], (size_t)(s_ipd_len - (uint16_t)found));
+            s_ipd_len = (uint16_t)(s_ipd_len - (uint16_t)found);
+        }
+
+        /* 解析长度字段 */
+        j = 5;
+        while (j < (int)s_ipd_len && s_ipd[j] >= '0' && s_ipd[j] <= '9') {
+            plen = (uint16_t)(plen * 10u + (uint16_t)(s_ipd[j] - '0'));
+            j++;
+        }
+        if (j >= (int)s_ipd_len) {
+            return;                     /* 长度位还没收完，等下一包 */
+        }
+        if (s_ipd[j] != ':') {
+            /* 帧头损坏：丢掉这 5 个字节再扫 */
+            memmove(s_ipd, &s_ipd[5], (size_t)(s_ipd_len - 5u));
+            s_ipd_len = (uint16_t)(s_ipd_len - 5u);
+            continue;
+        }
+        if (plen == 0u || plen > 200u) {
+            /* 长度明显异常，丢弃整个头 */
+            memmove(s_ipd, &s_ipd[j + 1], (size_t)(s_ipd_len - (uint16_t)(j + 1)));
+            s_ipd_len = (uint16_t)(s_ipd_len - (uint16_t)(j + 1));
+            continue;
+        }
+        if ((uint32_t)(j + 1) + plen > (uint32_t)s_ipd_len) {
+            return;                     /* body 没收完，保留等下一包 */
+        }
+
+        handle_ipd(&s_ipd[j + 1], plen);
+        used = (uint16_t)(j + 1) + plen;
+        memmove(s_ipd, &s_ipd[used], (size_t)(s_ipd_len - used));
+        s_ipd_len = (uint16_t)(s_ipd_len - used);
     }
+}
+
+static void sniff_incoming(void)
+{
+    char rx[128];
+    char line[129];
+    int  n = BSP_Net_Read(rx, (uint16_t)sizeof(rx), IPD_SNIFF_MS);
+
+    if (n <= 0) return;
+
+    /* broker 主动断开 / WiFi 掉线：立刻标记离线，不等下次发送失败才发现 */
+    memcpy(line, rx, (size_t)n);
+    line[n] = '\0';
+    if (strstr(line, "CLOSED") != NULL || strstr(line, "DISCONNECT") != NULL) {
+        s_mqtt_up = false;
+        return;
+    }
+    ipd_feed(rx, (uint16_t)n);
 }
 
 /* ---------- 任务 ---------- */
@@ -394,17 +448,18 @@ static int drain_one(void)
     net_msg_t msg;
     const char *topic;
     uint8_t qos = 1u;
+    uint8_t retain = 0u;
 
     if (xQueueReceive(s_out_q, &msg, 0) != pdTRUE) {
         return 0;
     }
     switch (msg.type) {
         case MSG_ALARM:  topic = TOPIC_ALARM;  break;
-        case MSG_STATUS: topic = TOPIC_STATUS; break;
+        case MSG_STATUS: topic = TOPIC_STATUS; retain = 1u; break;  /* 状态保留，后上线也能看到 */
         case MSG_TELEM:  topic = TOPIC_TELEM;  qos = 0u; break;
         default: return 0;
     }
-    (void)publish(topic, msg.payload, qos);
+    (void)publish(topic, msg.payload, qos, retain);
     return 1;
 }
 

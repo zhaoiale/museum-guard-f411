@@ -82,23 +82,27 @@ static float absf(float v)
 int App_Monitor_Init(void)
 {
     mpu_sample_t s;
-    uint32_t i;
+    uint32_t i, ok = 0;
     float sum[3] = {0.0f, 0.0f, 0.0f};
 
     /* MPU6050 已在 BSP_Sensors_Init 中完成复位/量程/FIFO 配置，这里只校验链路 */
     if (MPU6050_CheckId() != 0) {
         return -1;
     }
-    /* 上电基线：取 200 个样本平均作为参考姿态 */
+    /* 上电基线：取 200 个样本平均作为参考姿态，只统计读成功的帧 */
     for (i = 0; i < 200u; i++) {
         if (MPU6050_ReadAccel(&s) == 0) {
             sum[0] += s.ax; sum[1] += s.ay; sum[2] += s.az;
+            ok++;
         }
         HAL_Delay(5);
     }
-    s_ctx.base[0] = sum[0] / 200.0f;
-    s_ctx.base[1] = sum[1] / 200.0f;
-    s_ctx.base[2] = sum[2] / 200.0f;
+    if (ok < 100u) {
+        return -2;                /* 一半以上读失败，说明链路不稳，不做基线 */
+    }
+    s_ctx.base[0] = sum[0] / (float)ok;
+    s_ctx.base[1] = sum[1] / (float)ok;
+    s_ctx.base[2] = sum[2] / (float)ok;
     s_ctx.ema[0] = s_ctx.base[0];
     s_ctx.ema[1] = s_ctx.base[1];
     s_ctx.ema[2] = s_ctx.base[2];
@@ -361,7 +365,7 @@ static void ui_poll(uint32_t now)
     const char *mode_s = (mode == SYS_MODE_OPEN) ? "OPEN" : "CLOSED";
     int t10 = (int)(s_ctx.temp_c * 10.0f);
     int rh10 = (int)(s_ctx.rh * 10.0f);
-    int ax100 = (int)(s_ctx.ax * 100.0f);
+    int a100 = (int)(absf(s_ctx.ax) * 100.0f);
     int pk100 = (int)(s_ctx.peak_g * 100.0f);
     int sh1000 = (int)(s_ctx.dc_shift_g * 1000.0f);
     int dt100 = (int)(s_ctx.dtdt * 100.0f);
@@ -389,11 +393,11 @@ static void ui_poll(uint32_t now)
                 (dt100 < 0 ? -dt100 : dt100) % 100,
                 (drh100 < 0) ? "-" : "", (drh100 < 0 ? -drh100 : drh100) / 100,
                 (drh100 < 0 ? -drh100 : drh100) % 100);
-    OLED_Printf(5, "A:0.%02d P:0.%02d g",
-                (ax100 < 0 ? -ax100 : ax100), (pk100 < 0 ? -pk100 : pk100));
+    OLED_Printf(5, "A:%d.%02d P:%d.%02dg",
+                a100 / 100, a100 % 100, pk100 / 100, pk100 % 100);
     OLED_Printf(6, "J1:%d J2:%d J3:%d N:%u",
                 (int)s_ctx.j1, (int)s_ctx.j2, (int)s_ctx.j3, s_ctx.events_10s);
-    OLED_Printf(7, "Shift:0.%03d g", sh1000);
+    OLED_Printf(7, "Shift:%d.%03dg", sh1000 / 1000, sh1000 % 1000);
 }
 
 /* ---------- 串口 1Hz CSV 快照（PC 端脚本落盘，供后续分析） ---------- */

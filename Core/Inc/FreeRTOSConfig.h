@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    FreeRTOSConfig.h
-  * @brief   FreeRTOS 配置（CMSIS-RTOS v2 外壳，heap_4，SysTick 为 RTOS 时基）
+  * @brief   FreeRTOS 配置（原生 API，heap_4，SysTick 为 RTOS 时基）
   ******************************************************************************
   */
 #ifndef FREERTOS_CONFIG_H

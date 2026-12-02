@@ -67,8 +67,8 @@ def parse_file(path):
 
 
 D_COLS = ["ts_ms", "mode", "j1", "j2", "j3", "ax", "ay", "az", "peak",
-          "shift", "t100", "rh100", "dtdt100", "drhdt100", "n10", "log",
-          "net", "alarm"]
+          "shift", "t100", "rh100", "dtdt100", "drhdt100", "n10", "log_cnt",
+          "net_up", "alarm"]
 
 
 def write_csv(path, header, rows):
