@@ -55,6 +55,12 @@ MDK-ARM/   MuseumGuard.uvprojx  startup_stm32f411xe.s
 
 ## 3. 编译
 
+首次克隆后，先拉取第三方库（HAL / CMSIS / FreeRTOS，来自本机 STM32Cube F4 固件包，不入库）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup_drivers.ps1
+```
+
 环境：Keil MDK 5.37 + `Keil.STM32F4xx_DFP.2.17.1`（AC6 编译器）。
 
 ```text
