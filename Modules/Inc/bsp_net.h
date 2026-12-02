@@ -15,6 +15,9 @@ int  BSP_Net_Init(void);
 int  BSP_Net_AT(const char *cmd, const char *expect, uint32_t timeout_ms);
 /* 单包发送（AT+CIPSEND 流程），len 不超过 AT_MAX_PAYLOAD */
 int  BSP_Net_SendData(const char *payload, uint16_t len);
+/* 原始接收（PUBACK / +IPD），返回读到的字节数 */
+int  BSP_Net_Read(char *out, uint16_t maxlen, uint32_t timeout_ms);
+void BSP_Net_Flush(void);
 bool BSP_Net_IsReady(void);
 
 #endif /* BSP_NET_H */

@@ -51,7 +51,9 @@ int main(void)
     MX_USART1_UART_Init();
     MX_USART2_UART_Init();
 
-    BSP_InitAll();
+    if (BSP_InitAll() != 0) {
+        Error_Handler();          /* 传感器不在线时先停机，便于发现接线问题 */
+    }
 
     if (App_Alarm_Init() != 0) {
         Error_Handler();
@@ -244,10 +246,13 @@ static void MX_USART2_UART_Init(void)
 }
 
 /* ---------- BSP 统一初始化 ---------- */
-void BSP_InitAll(void)
+int BSP_InitAll(void)
 {
-    (void)BSP_Sensors_Init();
-    (void)BSP_HMI_Init();
+    if (BSP_Sensors_Init() != 0) {
+        return -1;                      /* MPU6050/SHT30 不在线 -> 停机定位 */
+    }
+    (void)BSP_HMI_Init();               /* 声光与 OLED：失败只降级 */
+    return 0;
 }
 
 void Error_Handler(void)

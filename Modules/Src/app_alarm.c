@@ -9,6 +9,7 @@
 #include "app_config.h"
 #include "app_alarm.h"
 #include "app_net.h"
+#include "app_log.h"
 #include "bsp_hmi.h"
 
 #include "FreeRTOS.h"
@@ -29,6 +30,9 @@ int App_Alarm_Init(void)
     if (s_evt_q == NULL) {
         return -1;
     }
+    (void)App_Log_Init();
+    s_mode = App_Mode_Restore();      /* 掉电前模式，复位后沿用 */
+    s_last_transition_ms = HAL_GetTick();
     return 0;
 }
 
@@ -63,6 +67,7 @@ static void enter_mode(sys_mode_t next)
     }
     s_mode = next;
     s_last_transition_ms = now;
+    App_Mode_Save(next);      /* 掉电保持：RTC 备份寄存器 */
 }
 
 static void raise_alarm(const app_event_t *ev)
@@ -80,6 +85,12 @@ static void clear_alarm(void)
     Led_Set(2, false);
 }
 
+/* 开馆态：只上报与留痕，不驱动声光，避免正常观众活动误报 */
+static void log_only(const app_event_t *ev)
+{
+    App_Net_PublishAlarm(ev);
+}
+
 void App_Alarm_Task(void *argument)
 {
     app_event_t ev;
@@ -95,10 +106,16 @@ void App_Alarm_Task(void *argument)
                 /* 开门/人体：闭馆态升级为二级，开馆态仅记录 */
                 if (s_mode == SYS_MODE_CLOSED) {
                     ev.level = 2u;
+                    raise_alarm(&ev);
+                } else {
+                    log_only(&ev);
                 }
-                raise_alarm(&ev);
             } else {
-                raise_alarm(&ev);
+                if (s_mode == SYS_MODE_CLOSED) {
+                    raise_alarm(&ev);
+                } else {
+                    log_only(&ev);
+                }
             }
         }
 

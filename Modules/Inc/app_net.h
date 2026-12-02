@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    app_net.h
-  * @brief   应用层通信：MQTT 报文拼装与上报任务
+  * @brief   应用层通信：MQTT 报文拼装、QoS1 确认重发、云端指令解析
   ******************************************************************************
   */
 #ifndef APP_NET_H
@@ -14,6 +14,9 @@ void App_Net_Task(void *argument);
 
 void App_Net_PublishAlarm(const app_event_t *ev);
 void App_Net_PublishMode(sys_mode_t mode);
-void App_Net_PublishTelem(float temp_c, float rh, bool alarm);
+/* 遥测：温度/湿度/加速度峰值/相对基线偏移/短事件数/模式 */
+void App_Net_PublishTelem(float temp_c, float rh, float peak_g,
+                          float daxis_g, uint8_t events, sys_mode_t mode, bool alarm);
+bool App_Net_IsUp(void);
 
 #endif /* APP_NET_H */

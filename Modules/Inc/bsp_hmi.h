@@ -19,7 +19,8 @@ void Key_Poll_LongPress(void);    /* 由 5ms 任务调用，累计长按 3s 触�
 
 int  OLED_Init(void);
 void OLED_Clear(void);
-/* 行号 0..7；字体表待补充，当前返回 -1 占位 */
+/* 行号 0..7，每行 8px，21 个 6x8 ASCII 字符 */
 int  OLED_ShowLine(uint8_t line, const char *text);
+int  OLED_Printf(uint8_t line, const char *fmt, ...);
 
 #endif /* BSP_HMI_H */

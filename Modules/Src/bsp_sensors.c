@@ -68,6 +68,8 @@ int MPU6050_Init(void)
     mpu_write(MPU_REG_ACCEL_CONFIG, 0x00);                    /* ±2g */
     mpu_write(MPU_REG_SMPLRT_DIV,
               (uint8_t)((1000u / (SAMPLE_RATE_HZ + 0u)) - 1u)); /* 200Hz */
+    mpu_write(MPU_REG_FIFO_EN, MPU_FIFO_EN_ACCEL);              /* 仅加速度入 FIFO */
+    mpu_write(MPU_REG_USER_CTRL, MPU_USERCTRL_FIFO_EN);         /* 使能 FIFO */
     mpu_write(MPU_REG_INT_ENABLE, 0x01);                       /* DATA_RDY 中断 */
     return 0;
 }
@@ -98,8 +100,8 @@ int MPU6050_ReadAccel(mpu_sample_t *out)
 int MPU6050_ReadFIFO(mpu_sample_t *buf, uint16_t max_len)
 {
     uint8_t cnt[2];
-    uint16_t bytes;
-    int n, i;
+    uint8_t raw[6 * 32];
+    uint16_t bytes, samples, i;
 
     if (buf == NULL || max_len == 0u) return -1;
     if (mpu_read(MPU_REG_FIFO_COUNT_H, cnt, 2) != 0) return -1;
@@ -107,21 +109,24 @@ int MPU6050_ReadFIFO(mpu_sample_t *buf, uint16_t max_len)
     bytes = (uint16_t)(((uint16_t)cnt[0] << 8) | cnt[1]);
     if (bytes < 6u) return 0;
 
-    n = (int)(bytes / 6u);
-    if (n > (int)max_len) n = (int)max_len;
+    samples = bytes / 6u;
+    if (samples > max_len) samples = max_len;
+    if (samples > 32u) samples = 32u;            /* 单次突发上限 192 字节 */
 
-    for (i = 0; i < n; i++) {
-        uint8_t raw[6];
-        if (mpu_read(MPU_REG_FIFO_R_W, raw, 6) != 0) return -1;
-        int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);
-        int16_t ay = (int16_t)((raw[2] << 8) | raw[3]);
-        int16_t az = (int16_t)((raw[4] << 8) | raw[5]);
+    /* 一次突发读回全部样本，避免逐样本 I2C 往返 */
+    if (mpu_read(MPU_REG_FIFO_R_W, raw, (uint16_t)(samples * 6u)) != 0) return -1;
+
+    for (i = 0; i < samples; i++) {
+        const uint8_t *p = &raw[i * 6u];
+        int16_t ax = (int16_t)((p[0] << 8) | p[1]);
+        int16_t ay = (int16_t)((p[2] << 8) | p[3]);
+        int16_t az = (int16_t)((p[4] << 8) | p[5]);
         buf[i].ax = (float)ax / 16384.0f;
         buf[i].ay = (float)ay / 16384.0f;
         buf[i].az = (float)az / 16384.0f;
         buf[i].temp_c = 0.0f;
     }
-    return n;
+    return (int)samples;
 }
 
 /* ---------- SHT30 ---------- */

@@ -19,6 +19,7 @@ extern TIM_HandleTypeDef  htim10;  /* HAL 时基 1kHz（RTOS 独占 SysTick） *
 int  BSP_Sensors_Init(void);
 int  BSP_HMI_Init(void);
 int  BSP_Net_Init(void);
-void BSP_InitAll(void);
+/* 传感器为必选（失败返回 -1）；OLED 缺失只降级不阻断 */
+int  BSP_InitAll(void);
 
 #endif /* BOARD_H */
