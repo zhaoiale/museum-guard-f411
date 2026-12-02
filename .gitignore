@@ -1,0 +1,18 @@
+# Keil / MDK build output
+MDK-ARM/Objects/
+MDK-ARM/Listings/
+MDK-ARM/build.log
+MDK-ARM/*.uvguix.*
+MDK-ARM/*.uvoptx
+MDK-ARM/*.dep
+MDK-ARM/*.bak
+MDK-ARM/*.scvd
+
+# temp
+err.txt
+*.tmp
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store

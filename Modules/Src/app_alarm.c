@@ -1,0 +1,112 @@
+/**
+  ******************************************************************************
+  * @file    app_alarm.c
+  * @brief   双模式状态机 + 报警调度（INIT / OPEN / CLOSED）
+  * @note    可靠性：转换互锁 500ms、故障安全默认 CLOSED、报警日志待接 Flash
+  ******************************************************************************
+  */
+#include "board.h"
+#include "app_config.h"
+#include "app_alarm.h"
+#include "app_net.h"
+#include "bsp_hmi.h"
+
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
+
+#define EVT_QUEUE_LEN   16u
+
+static QueueHandle_t s_evt_q;
+static sys_mode_t s_mode = SYS_MODE_CLOSED;     /* 上电按故障安全先按闭馆处理 */
+static volatile bool s_alarm = false;
+static volatile bool s_toggle_req = false;
+static uint32_t s_last_transition_ms = 0;
+
+int App_Alarm_Init(void)
+{
+    s_evt_q = xQueueCreate(EVT_QUEUE_LEN, sizeof(app_event_t));
+    if (s_evt_q == NULL) {
+        return -1;
+    }
+    return 0;
+}
+
+void App_Alarm_Post(app_evt_id_t id, float value, uint8_t level)
+{
+    app_event_t ev = { .id = id, .ts_ms = HAL_GetTick(), .value = value, .level = level };
+    if (s_evt_q != NULL) {
+        (void)xQueueSend(s_evt_q, &ev, 0);
+    }
+}
+
+void App_Mode_RequestToggle(void)
+{
+    s_toggle_req = true;
+}
+
+sys_mode_t App_Mode_Get(void)
+{
+    return s_mode;
+}
+
+bool App_Alarm_IsActive(void)
+{
+    return s_alarm;
+}
+
+static void enter_mode(sys_mode_t next)
+{
+    uint32_t now = HAL_GetTick();
+    if ((now - s_last_transition_ms) < MODE_LOCKOUT_MS) {
+        return;   /* 互锁：转换后 500ms 内不再响应 */
+    }
+    s_mode = next;
+    s_last_transition_ms = now;
+}
+
+static void raise_alarm(const app_event_t *ev)
+{
+    s_alarm = true;
+    Alarm_Set(true);
+    Led_Set(2, true);
+    App_Net_PublishAlarm(ev);
+}
+
+static void clear_alarm(void)
+{
+    s_alarm = false;
+    Alarm_Set(false);
+    Led_Set(2, false);
+}
+
+void App_Alarm_Task(void *argument)
+{
+    app_event_t ev;
+
+    (void)argument;
+    for (;;) {
+        if (xQueueReceive(s_evt_q, &ev, pdMS_TO_TICKS(200)) == pdTRUE) {
+            if (ev.id == EV_MODE_TOGGLE) {
+                enter_mode((s_mode == SYS_MODE_CLOSED) ? SYS_MODE_OPEN : SYS_MODE_CLOSED);
+                clear_alarm();
+                App_Net_PublishMode(s_mode);
+            } else if (ev.id == EV_REED_OPEN || ev.id == EV_PIR) {
+                /* 开门/人体：闭馆态升级为二级，开馆态仅记录 */
+                if (s_mode == SYS_MODE_CLOSED) {
+                    ev.level = 2u;
+                }
+                raise_alarm(&ev);
+            } else {
+                raise_alarm(&ev);
+            }
+        }
+
+        if (s_toggle_req) {
+            s_toggle_req = false;
+            enter_mode((s_mode == SYS_MODE_CLOSED) ? SYS_MODE_OPEN : SYS_MODE_CLOSED);
+            clear_alarm();
+            App_Net_PublishMode(s_mode);
+        }
+    }
+}
