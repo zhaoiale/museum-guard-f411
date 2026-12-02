@@ -16,3 +16,8 @@ err.txt
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# third-party libraries (fetch via tools/setup_drivers.ps1)
+Drivers/
+Middlewares/
+
