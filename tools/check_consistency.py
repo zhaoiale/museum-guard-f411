@@ -107,6 +107,17 @@ check("重连前有关闭旧 socket", "AT+CIPCLOSE" in rd("Modules/Src/bsp_net.c
 check("QoS1 重发置 DUP", "0x08u" in net)
 check("status 主题 retain", "retain = 1u" in net)
 
+# 9) FreeRTOS 向量表对接：漏了映射，vTaskStartScheduler 的 svc 0 会跳到空函数后 HardFault
+fcfg = rd("Core/Inc/FreeRTOSConfig.h")
+it_c = strip_comments(rd("Core/Src/stm32f4xx_it.c"))
+check("vPortSVCHandler 映射到 SVC_Handler",
+      re.search(r"#define\s+vPortSVCHandler\s+SVC_Handler", fcfg) is not None)
+check("xPortPendSVHandler 映射到 PendSV_Handler",
+      re.search(r"#define\s+xPortPendSVHandler\s+PendSV_Handler", fcfg) is not None)
+check("stm32f4xx_it.c 不定义空 SVC/PendSV",
+      re.search(r"void\s+(SVC|PendSV)_Handler\s*\(\s*void\s*\)\s*\{", it_c) is None)
+check("HardFault 现场落 RAM 可读", "g_fault" in it_c and "0xFA17CAFE" in it_c)
+
 print("")
 if fails:
     print("共 {} 项不一致：{}".format(len(fails), ", ".join(fails)))

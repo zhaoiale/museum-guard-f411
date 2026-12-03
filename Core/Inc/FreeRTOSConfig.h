@@ -71,6 +71,12 @@
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY \
   (configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY << (8 - configPRIO_BITS))
 
+/* 向量表对接：port.c 里的 SVC/PendSV 实现必须改名成启动文件向量表的符号名，
+   否则链接器会当成未使用代码删掉，vTaskStartScheduler 的 svc 0 直接跳到空函数，
+   调度器启动即 HardFault。SysTick 由 stm32f4xx_it.c 显式调用 xPortSysTickHandler。 */
+#define vPortSVCHandler                          SVC_Handler
+#define xPortPendSVHandler                       PendSV_Handler
+
 /* 可选 API */
 #define INCLUDE_vTaskPrioritySet                 1
 #define INCLUDE_uxTaskPriorityGet                1
