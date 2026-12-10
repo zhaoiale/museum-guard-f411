@@ -20,7 +20,8 @@
 
 /* ---------- 双模式 ---------- */
 #define OPEN_THRESHOLD_K          2.0f    /* 开馆阈值 = k × 闭馆阈值 */
-#define MODE_LONG_PRESS_MS        3000u   /* 长按 3s 切换模式 */
+#define MODE_LONG_PRESS_MS        3000u   /* 长按 3s 切换模式（短按 = 就地静音） */
+#define ALARM_HOLD_MS             120000u /* 声光自动复位；期间新事件可再次触发 */
 
 /* ---------- 微环境（SHT30） ---------- */
 #define ENV_PERIOD_MS             500u    /* 2Hz */

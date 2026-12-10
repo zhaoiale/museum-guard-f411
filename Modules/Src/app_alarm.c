@@ -23,7 +23,9 @@ static QueueHandle_t s_evt_q;
 static sys_mode_t s_mode = SYS_MODE_CLOSED;     /* 上电按故障安全先按闭馆处理 */
 static volatile bool s_alarm = false;
 static volatile bool s_toggle_req = false;
+static volatile bool s_silence_req = false;
 static uint32_t s_last_transition_ms = 0;
+static uint32_t s_alarm_since_ms = 0;   /* 声光开始时刻，用于自动复位 */
 
 int App_Alarm_Init(void)
 {
@@ -50,6 +52,11 @@ void App_Mode_RequestToggle(void)
     s_toggle_req = true;
 }
 
+void App_Alarm_RequestSilence(void)
+{
+    s_silence_req = true;
+}
+
 sys_mode_t App_Mode_Get(void)
 {
     return s_mode;
@@ -73,6 +80,9 @@ static void enter_mode(sys_mode_t next)
 
 static void raise_alarm(const app_event_t *ev)
 {
+    if (!s_alarm) {
+        s_alarm_since_ms = HAL_GetTick();   /* 自动复位计时从“由静转动”开始 */
+    }
     s_alarm = true;
     Alarm_Set(true);
     Led_Set(2, true);
@@ -132,6 +142,18 @@ void App_Alarm_Task(void *argument)
             enter_mode((s_mode == SYS_MODE_CLOSED) ? SYS_MODE_OPEN : SYS_MODE_CLOSED);
             clear_alarm();
             App_Net_PublishMode(s_mode);
+        }
+
+        if (s_silence_req) {
+            s_silence_req = false;
+            /* 就地静音：只关声光；模式不变、不写日志、不发云端，
+               监测任务继续跑，新事件可再次 raise_alarm() */
+            clear_alarm();
+        }
+
+        /* 声光自动复位：没人理也不会一直响；新事件会重新置位计时 */
+        if (s_alarm && (HAL_GetTick() - s_alarm_since_ms) >= ALARM_HOLD_MS) {
+            clear_alarm();
         }
     }
 }

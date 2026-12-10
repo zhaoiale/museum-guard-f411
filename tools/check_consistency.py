@@ -118,6 +118,19 @@ check("stm32f4xx_it.c 不定义空 SVC/PendSV",
       re.search(r"void\s+(SVC|PendSV)_Handler\s*\(\s*void\s*\)\s*\{", it_c) is None)
 check("HardFault 现场落 RAM 可读", "g_fault" in it_c and "0xFA17CAFE" in it_c)
 
+# 10) 报警保持与静音、J1 逐帧判据（答辩口径必须与实现一致）
+alarm_c = strip_comments(rd("Modules/Src/app_alarm.c"))
+mon_c = strip_comments(rd("Modules/Src/app_monitor.c"))
+hmi_c = strip_comments(rd("Modules/Src/bsp_hmi.c"))
+check("声光有自动复位（ALARM_HOLD_MS）",
+      "ALARM_HOLD_MS" in cfg and "ALARM_HOLD_MS" in alarm_c and "s_alarm_since_ms" in alarm_c)
+check("短按静音走 App_Alarm_RequestSilence", "App_Alarm_RequestSilence" in hmi_c
+      and "App_Alarm_RequestSilence" in rd("Modules/Inc/app_alarm.h"))
+check("静音不写 Flash 日志", "App_Log_Push" not in alarm_c)
+check("J1 用逐帧 dmax 累积而非窗口峰值",
+      re.search(r"if\s*\(dmax\s*>\s*th_peak\)", mon_c) is not None
+      and "s_ctx.peak_g > th_peak" not in mon_c)
+
 print("")
 if fails:
     print("共 {} 项不一致：{}".format(len(fails), ", ".join(fails)))

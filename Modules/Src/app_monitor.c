@@ -190,11 +190,12 @@ static void process_sample(const mpu_sample_t *s, uint32_t now)
         s_ctx.peak_g = dmax;
     }
 
-    /* J1：峰值超限 + 累计时长 */
-    if (s_ctx.peak_g > th_peak) {
+    /* J1：持续超限时长用“逐帧原始偏差”累积，peak_g 只负责记录幅度。
+       不能用 1s 窗口峰值累积，否则一次 <100ms 的敲击会被当成持续超限。 */
+    if (dmax > th_peak) {
         s_ctx.over_ms += SAMPLE_PERIOD_MS;
     } else if (s_ctx.over_ms > 0u) {
-        s_ctx.over_ms -= SAMPLE_PERIOD_MS;
+        s_ctx.over_ms -= SAMPLE_PERIOD_MS;   /* 间歇时按同样速率回退，等效“净持续时长” */
     }
     if (s_ctx.over_ms >= TH_DURATION_MS) {
         s_ctx.j1 = true;

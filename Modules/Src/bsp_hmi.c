@@ -57,6 +57,11 @@ void Key_Poll_LongPress(void)
             }
         }
     } else {
+        /* 松手时：未满 3s 的短按 = 就地静音（只关声光，不撤防、不写日志）；
+           满 3s 已在上面触发模式切换，这里不重复静音。 */
+        if (!fired && s_key_ms >= 30u) {
+            App_Alarm_RequestSilence();
+        }
         s_key_ms = 0;
         fired = false;
     }

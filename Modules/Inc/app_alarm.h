@@ -40,6 +40,7 @@ void App_Alarm_Task(void *argument);
 
 void App_Alarm_Post(app_evt_id_t id, float value, uint8_t level);
 void App_Mode_RequestToggle(void);
+void App_Alarm_RequestSilence(void);   /* 就地静音：只关声光，不撤防、不写日志 */
 sys_mode_t App_Mode_Get(void);
 bool App_Alarm_IsActive(void);
 
