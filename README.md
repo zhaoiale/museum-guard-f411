@@ -45,6 +45,9 @@ Modules/
 docs/   接线与联调.md  测试数据记录规范.md
 data/   sessions/（实测日志）  exports/（解析结果）
 tools/  record_serial.ps1（串口记录）  parse_telemetry.py（数据解析）
+        mock_broker.py / mock_board.py / mock_demo.py（演示用极简 broker 与假板子）
+        mqtt_mini.py（无依赖 MQTT 报文实现）
+web/    上位机监控台.html（单页，双击即开）  README.md
 Core/Inc/ font6x8.h（tools/gen_font.ps1 生成）
 Drivers/   STM32F4xx_HAL_Driver / CMSIS（随 CubeF4 1.28.3）
 Middlewares/Third_Party/FreeRTOS（原生 API + GCC Cortex-M4F 端口 + heap_4）

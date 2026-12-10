@@ -19,6 +19,23 @@
 2. 电脑和板子连同一个热点（答辩现场用手机热点，别用学校 WiFi，Portal 认证会让 ESP 连不上）。
 3. 主题前缀填固件里的 `MQTT_CLIENT_ID`，默认 `museum001`。
 
+## 没接板子也能跑「真 MQTT 链路」
+
+仓库里带了一个纯 Python 的极简 broker 和假板子，不需要装 EMQX / mosquitto：
+
+```powershell
+python tools\mock_demo.py          # broker(TCP 1883 + WS 8083) + 假板子，一条命令
+python tools\mock_broker.py        # 只起 broker，接真板子时用这个
+python tools\mock_board.py --host 127.0.0.1 --period 5   # 只跑假板子，连别人的 broker
+```
+
+起来之后在网页「连接设置」里填 `ws://127.0.0.1:8083/mqtt`，点连接——这时看到的数据是真的
+过了一遍 MQTT 协议栈的，不是页面自己编的。假板子第 3 个周期会造一次 J1 报警，第 7 周期柜门、
+第 9 周期人体感应，和页面内置模拟是同一套剧本。
+
+`socket.error: 端口 1883 绑不上` 说明本机有别的程序占着，换 `--port 1884`（同时要改固件
+`app_config.h` 的 `MQTT_PORT`，两边必须一致）。
+
 ## topic 对应关系
 
 | topic | 方向 | 载荷 |
